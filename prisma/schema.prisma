@@ -1,0 +1,177 @@
+// Datenbankschema der KI-Buchhaltung.
+// Alle Geldbeträge sind Ganzzahlen in Rappen (CHF 108.10 = 10810).
+// MWST-Sätze sind Basispunkte (8.1 % = 810).
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  OWNER // Inhaber
+  ACCOUNTANT // Buchhalter
+  EMPLOYEE // Mitarbeiter (nur Belege erfassen)
+  TRUSTEE // Treuhänder
+}
+
+enum VatMethod {
+  EFFECTIVE // effektive Abrechnungsmethode
+  FLAT_RATE // Saldosteuersatz
+  NONE // nicht MWST-pflichtig
+}
+
+enum AccountType {
+  ASSET // Aktiven
+  LIABILITY // Passiven (inkl. Eigenkapital)
+  EXPENSE // Aufwand
+  REVENUE // Ertrag
+}
+
+enum VatKind {
+  OUTPUT // Umsatzsteuer (Verkauf)
+  INPUT // Vorsteuer (Einkauf)
+}
+
+enum EntryStatus {
+  POSTED // gebucht
+  REVERSED // storniert (durch Gegenbuchung)
+}
+
+model User {
+  id           String       @id @default(cuid())
+  email        String       @unique
+  name         String
+  passwordHash String
+  createdAt    DateTime     @default(now())
+  memberships  Membership[]
+  sessions     Session[]
+}
+
+model Session {
+  // SHA-256-Hash des Session-Tokens; das Token selbst liegt nur im Cookie
+  id        String   @id
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+model Organization {
+  id                  String         @id @default(cuid())
+  name                String
+  uid                 String? // UID / MWST-Nummer, z. B. CHE-123.456.789 MWST
+  vatMethod           VatMethod      @default(EFFECTIVE)
+  // Anschaffungen ab diesem Betrag werden aktiviert statt als Aufwand gebucht
+  capitalizationLimit Int            @default(100000)
+  currency            String         @default("CHF")
+  createdAt           DateTime       @default(now())
+  memberships         Membership[]
+  accounts            Account[]
+  vatCodes            VatCode[]
+  entries             JournalEntry[]
+  auditLogs           AuditLog[]
+}
+
+model Membership {
+  id             String       @id @default(cuid())
+  userId         String
+  organizationId String
+  role           Role
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, organizationId])
+}
+
+model Account {
+  id             String         @id @default(cuid())
+  organizationId String
+  number         String // z. B. "1000"
+  name           String // z. B. "Kasse"
+  type           AccountType
+  group          String // Kontengruppe, z. B. "Flüssige Mittel"
+  active         Boolean        @default(true)
+  organization   Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  debitEntries   JournalEntry[] @relation("debit")
+  creditEntries  JournalEntry[] @relation("credit")
+  lines          JournalLine[]
+  vatCodes       VatCode[]
+
+  @@unique([organizationId, number])
+}
+
+model VatCode {
+  id             String         @id @default(cuid())
+  organizationId String
+  code           String // z. B. "I81"
+  description    String
+  rate           Int // Basispunkte: 810 = 8.1 %
+  kind           VatKind
+  accountId      String // Vorsteuer- bzw. Umsatzsteuerkonto
+  account        Account        @relation(fields: [accountId], references: [id])
+  organization   Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  entries        JournalEntry[]
+
+  @@unique([organizationId, code])
+}
+
+// Eine Buchung im Banana-Stil: eine Zeile mit Soll, Haben, Betrag (brutto) und MWST-Code.
+model JournalEntry {
+  id              String        @id @default(cuid())
+  organizationId  String
+  date            DateTime      @db.Date
+  docNumber       String? // Belegnummer
+  description     String
+  debitAccountId  String
+  creditAccountId String
+  amount          Int // Bruttobetrag in Rappen
+  vatCodeId       String?
+  vatAmount       Int           @default(0) // MWST-Anteil in Rappen
+  status          EntryStatus   @default(POSTED)
+  reversalOfId    String?       @unique // diese Buchung storniert eine andere
+  createdById     String
+  createdAt       DateTime      @default(now())
+  organization    Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  debitAccount    Account       @relation("debit", fields: [debitAccountId], references: [id])
+  creditAccount   Account       @relation("credit", fields: [creditAccountId], references: [id])
+  vatCode         VatCode?      @relation(fields: [vatCodeId], references: [id])
+  reversalOf      JournalEntry? @relation("reversal", fields: [reversalOfId], references: [id])
+  reversedBy      JournalEntry? @relation("reversal")
+  lines           JournalLine[]
+
+  @@index([organizationId, date])
+}
+
+// Aus einer Buchung abgeleitete Kontobewegungen (inkl. abgespaltener MWST).
+// Grundlage für Salden, Kontoauszug, Bilanz und Erfolgsrechnung.
+model JournalLine {
+  id             String       @id @default(cuid())
+  organizationId String
+  entryId        String
+  accountId      String
+  debit          Int          @default(0)
+  credit         Int          @default(0)
+  entry          JournalEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  account        Account      @relation(fields: [accountId], references: [id])
+
+  @@index([organizationId, accountId])
+}
+
+model AuditLog {
+  id             String       @id @default(cuid())
+  organizationId String
+  userId         String
+  action         String // z. B. "entry.create", "entry.reverse"
+  targetId       String?
+  details        Json?
+  createdAt      DateTime     @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt])
+}
