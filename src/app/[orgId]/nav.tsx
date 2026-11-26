@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 export function OrgNav({ orgId }: { orgId: string }) {
   const pathname = usePathname();
   const items = [
+    { href: `/${orgId}/belege`, label: "Belege" },
     { href: `/${orgId}/journal`, label: "Journal" },
     { href: `/${orgId}/konten`, label: "Kontenplan" },
   ];

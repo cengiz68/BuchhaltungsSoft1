@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { db } from "@/lib/db";
 import { canPost, requireMembership } from "@/lib/org";
 import { formatChf } from "@/lib/accounting/money";
@@ -79,7 +80,19 @@ export default async function JournalPage({ params }: PageProps<"/[orgId]/journa
                 <tr key={e.id} className={reversed ? "text-slate-400 line-through" : ""}>
                   <td className="whitespace-nowrap">{formatDate(e.date)}</td>
                   <td>{e.docNumber}</td>
-                  <td>{e.description}</td>
+                  <td>
+                    {e.description}
+                    {e.documentId && (
+                      <Link
+                        href={`/${orgId}/belege/${e.documentId}`}
+                        className="ml-1 no-underline"
+                        title="Beleg anzeigen"
+                        aria-label="Beleg anzeigen"
+                      >
+                        📎
+                      </Link>
+                    )}
+                  </td>
                   <td title={e.debitAccount.name}>{e.debitAccount.number}</td>
                   <td title={e.creditAccount.name}>{e.creditAccount.number}</td>
                   <td className="num">{formatChf(e.amount)}</td>

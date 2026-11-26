@@ -36,6 +36,15 @@ enum VatKind {
   INPUT // Vorsteuer (Einkauf)
 }
 
+enum DocumentStatus {
+  UPLOADED // hochgeladen, Analyse noch nicht gestartet
+  ANALYZING // KI analysiert
+  ANALYZED // Vorschlag bereit zur Bestätigung
+  FAILED // Analyse fehlgeschlagen
+  BOOKED // bestätigt und gebucht
+  REJECTED // verworfen (Datei bleibt aufbewahrt)
+}
+
 enum EntryStatus {
   POSTED // gebucht
   REVERSED // storniert (durch Gegenbuchung)
@@ -76,6 +85,8 @@ model Organization {
   vatCodes            VatCode[]
   entries             JournalEntry[]
   auditLogs           AuditLog[]
+  documents           Document[]
+  categoryRules       CategoryRule[]
 }
 
 model Membership {
@@ -102,6 +113,7 @@ model Account {
   creditEntries  JournalEntry[] @relation("credit")
   lines          JournalLine[]
   vatCodes       VatCode[]
+  categoryRules  CategoryRule[]
 
   @@unique([organizationId, number])
 }
@@ -135,6 +147,7 @@ model JournalEntry {
   vatAmount       Int           @default(0) // MWST-Anteil in Rappen
   status          EntryStatus   @default(POSTED)
   reversalOfId    String?       @unique // diese Buchung storniert eine andere
+  documentId      String? // verknüpfter Beleg
   createdById     String
   createdAt       DateTime      @default(now())
   organization    Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
@@ -143,6 +156,7 @@ model JournalEntry {
   vatCode         VatCode?      @relation(fields: [vatCodeId], references: [id])
   reversalOf      JournalEntry? @relation("reversal", fields: [reversalOfId], references: [id])
   reversedBy      JournalEntry? @relation("reversal")
+  document        Document?     @relation(fields: [documentId], references: [id])
   lines           JournalLine[]
 
   @@index([organizationId, date])
@@ -174,4 +188,42 @@ model AuditLog {
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@index([organizationId, createdAt])
+}
+
+// Hochgeladener Beleg (Foto/PDF) mit KI-Analyse.
+model Document {
+  id             String         @id @default(cuid())
+  organizationId String
+  uploadedById   String
+  fileName       String
+  mimeType       String
+  size           Int
+  sha256         String
+  storagePath    String
+  status         DocumentStatus @default(UPLOADED)
+  aiResult       Json? // strukturiertes Resultat der KI (ReceiptExtraction)
+  aiError        String?
+  aiModel        String?
+  createdAt      DateTime       @default(now())
+  bookedAt       DateTime?
+  organization   Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  entries        JournalEntry[]
+
+  @@index([organizationId, sha256])
+  @@index([organizationId, createdAt])
+}
+
+// Gelernte Zuordnung: Lieferant → Kategorie und Konto (aus Korrekturen des Benutzers).
+model CategoryRule {
+  id             String       @id @default(cuid())
+  organizationId String
+  supplierKey    String // normalisierter Lieferantenname
+  category       String
+  accountId      String
+  uses           Int          @default(1)
+  updatedAt      DateTime     @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  account        Account      @relation(fields: [accountId], references: [id])
+
+  @@unique([organizationId, supplierKey])
 }
